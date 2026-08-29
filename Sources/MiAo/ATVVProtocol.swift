@@ -171,6 +171,15 @@ final class ATVVProtocol {
         decoder.reset(predictor: predictor, stepIndex: stepIndex)
     }
 
+    /// Resets decoder continuity state when a new audio stream starts.
+    /// Without this, a stale (often saturated) decoder state left over from
+    /// the previous session can produce full-scale clipped garbage until the
+    /// next audioSync arrives — which may be lost when the BLE link was idle.
+    func beginAudioStream() {
+        v10Sequence = 0
+        decoder.reset(predictor: 0, stepIndex: 0)
+    }
+
     func decodeAudio(_ data: Data) -> (sequence: UInt16, samples: [Int16])? {
         guard let capabilities, codec != nil else { return nil }
         let bytes = [UInt8](data)

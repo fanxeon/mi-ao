@@ -7,6 +7,7 @@ enum ModelIntegrityStatus: Equatable {
     case missing
     case tooSmall(byteCount: Int64)
     case hashMismatch(actualSHA256: String)
+    case unknownModel(fileName: String)
     case contractMissing
     case unreadable
 }
@@ -16,6 +17,8 @@ enum ModelIntegrityStatus: Equatable {
 /// every UI refresh. The transcription boundary always requests a fresh hash.
 final class ModelIntegrityVerifier {
     static let productionMinimumByteCount: Int64 = 1_000_000
+    /// File name used for a bare single-hash contract line (legacy format).
+    static let defaultModelFileName = "ggml-base.bin"
 
     private struct CacheKey: Equatable {
         let path: String
@@ -25,6 +28,7 @@ final class ModelIntegrityVerifier {
     }
 
     private let expectedSHA256: String?
+    private let contractTable: [String: String]?
     private let minimumByteCount: Int64
     private let fileManager: FileManager
     private let cacheLock = NSLock()
@@ -39,18 +43,40 @@ final class ModelIntegrityVerifier {
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
         self.expectedSHA256 = Self.isValidSHA256(normalized) ? normalized : nil
+        self.contractTable = nil
+        self.minimumByteCount = minimumByteCount
+        self.fileManager = fileManager
+    }
+
+    init(
+        contractTable: [String: String],
+        minimumByteCount: Int64 = ModelIntegrityVerifier.productionMinimumByteCount,
+        fileManager: FileManager = .default
+    ) {
+        self.expectedSHA256 = nil
+        self.contractTable = contractTable.isEmpty ? nil : contractTable
         self.minimumByteCount = minimumByteCount
         self.fileManager = fileManager
     }
 
     static func production(fileManager: FileManager = .default) -> ModelIntegrityVerifier {
         ModelIntegrityVerifier(
-            expectedSHA256: productionContractSHA256(fileManager: fileManager),
+            contractTable: productionContractTable(fileManager: fileManager) ?? [:],
             fileManager: fileManager
         )
     }
 
     func verify(modelPath: String, useMetadataCache: Bool = false) -> ModelIntegrityStatus {
+        let expectedSHA256: String?
+        if let contractTable {
+            let fileName = URL(fileURLWithPath: modelPath).lastPathComponent
+            guard let pinned = contractTable[fileName] else {
+                return .unknownModel(fileName: fileName)
+            }
+            expectedSHA256 = pinned
+        } else {
+            expectedSHA256 = self.expectedSHA256
+        }
         guard let expectedSHA256 else { return .contractMissing }
         guard fileManager.fileExists(atPath: modelPath) else { return .missing }
         guard
@@ -122,21 +148,53 @@ final class ModelIntegrityVerifier {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func productionContractSHA256(fileManager: FileManager) -> String? {
-        let candidates = [
-            Bundle.main.resourceURL?.appendingPathComponent("WhisperModel.sha256"),
+    /// Parses the release contract. Supports two line formats:
+    ///   <sha256>                    (legacy: pins the default model file)
+    ///   <sha256>  <model file name> (shasum-style, pins a named model)
+    /// Lines starting with # are comments.
+    static func parseContractTable(_ text: String) -> [String: String] {
+        var table: [String: String] = [:]
+        for rawLine in text.split(separator: "\n") {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty, !line.hasPrefix("#") else { continue }
+            let parts = line.split(separator: " ", omittingEmptySubsequences: true)
+            guard let hash = parts.first.map(String.init)?.lowercased(),
+                isValidSHA256(hash)
+            else { continue }
+            if parts.count >= 2 {
+                let name = parts[1].trimmingCharacters(in: CharacterSet(charactersIn: "* "))
+                if !name.isEmpty { table[name] = hash }
+            } else {
+                table[defaultModelFileName] = hash
+            }
+        }
+        return table
+    }
+
+    private static func productionContractTable(fileManager: FileManager) -> [String: String]? {
+        let roots = [
+            Bundle.main.resourceURL,
             URL(fileURLWithPath: fileManager.currentDirectoryPath, isDirectory: true)
-                .appendingPathComponent("Resources/WhisperModel.sha256"),
+                .appendingPathComponent("Resources"),
         ].compactMap { $0 }
 
-        for candidate in candidates {
-            guard
-                let value = try? String(contentsOf: candidate, encoding: .utf8)
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .lowercased(),
-                isValidSHA256(value)
-            else { continue }
-            return value
+        for root in roots {
+            // Multi-model allowlist takes precedence when present.
+            if let text = try? String(
+                contentsOf: root.appendingPathComponent("WhisperModel.allowlist.sha256"),
+                encoding: .utf8
+            ) {
+                let table = parseContractTable(text)
+                if !table.isEmpty { return table }
+            }
+            // Legacy single-hash contract pins the default model file.
+            if let text = try? String(
+                contentsOf: root.appendingPathComponent("WhisperModel.sha256"),
+                encoding: .utf8
+            ) {
+                let table = parseContractTable(text)
+                if !table.isEmpty { return table }
+            }
         }
         return nil
     }

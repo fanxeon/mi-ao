@@ -93,3 +93,65 @@ private func modelHash(_ data: Data) -> String {
     }
     #expect(!FileManager.default.fileExists(atPath: marker.path))
 }
+
+@Test func contractTableParsesLegacyBareHashAndNamedEntries() {
+    let legacy = ModelIntegrityVerifier.parseContractTable(
+        "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe\n"
+    )
+    #expect(
+        legacy == [
+            "ggml-base.bin": "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe"
+        ])
+
+    let multi = ModelIntegrityVerifier.parseContractTable(
+        """
+        # comment line
+        60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe  ggml-base.bin
+        394221709CD5AD1F40C46E6031CA61BCE88931E6E088C188294C6D5A55FFA7E2 *ggml-large-v3-turbo-q5_0.bin
+        """)
+    #expect(multi.count == 2)
+    #expect(
+        multi["ggml-large-v3-turbo-q5_0.bin"]
+            == "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2")
+
+    #expect(ModelIntegrityVerifier.parseContractTable("not-a-hash\n").isEmpty)
+}
+
+@Test func contractTableVerifierMatchesByFileName() throws {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("mi-ao-contract-table-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let baseBytes = Data("base model".utf8)
+    let turboBytes = Data("turbo model".utf8)
+    let table = [
+        "ggml-base.bin": modelHash(baseBytes),
+        "ggml-large-v3-turbo-q5_0.bin": modelHash(turboBytes),
+    ]
+    let verifier = ModelIntegrityVerifier(contractTable: table, minimumByteCount: 0)
+
+    let baseURL = root.appendingPathComponent("ggml-base.bin")
+    try baseBytes.write(to: baseURL)
+    #expect(
+        verifier.verify(modelPath: baseURL.path) == .valid(byteCount: Int64(baseBytes.count)))
+
+    let turboURL = root.appendingPathComponent("ggml-large-v3-turbo-q5_0.bin")
+    try turboBytes.write(to: turboURL)
+    #expect(
+        verifier.verify(modelPath: turboURL.path) == .valid(byteCount: Int64(turboBytes.count)))
+
+    // 契约内名字 + 错误内容 → hashMismatch
+    try Data("tampered".utf8).write(to: turboURL)
+    guard case .hashMismatch = verifier.verify(modelPath: turboURL.path) else {
+        Issue.record("契约内模型的篡改必须报 hashMismatch")
+        return
+    }
+
+    // 契约外文件名 → unknownModel（即使内容碰巧等于某个已知哈希）
+    let rogueURL = root.appendingPathComponent("random-model.bin")
+    try baseBytes.write(to: rogueURL)
+    #expect(
+        verifier.verify(modelPath: rogueURL.path)
+            == .unknownModel(fileName: "random-model.bin"))
+}

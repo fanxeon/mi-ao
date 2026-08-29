@@ -28,6 +28,23 @@ cd mi-ao
 - 录音和转写：`~/Library/Application Support/mi-ao/recordings`
 - 安装完成后自动打开：米遥设置向导
 
+### 可选：换用更大更准的中文语音模型
+
+默认的 `ggml-base.bin`（141 MB）体积小、速度快，但中文识别准确率有限。如果发现识别错误偏多，可以换用官方转换的 `ggml-large-v3-turbo-q5_0.bin`（547 MB，中文准确率显著提升，Apple Silicon 上仍有可用的速度）：
+
+```bash
+# 下载（需要能访问 huggingface.co）
+hf download ggerganov/whisper.cpp ggml-large-v3-turbo-q5_0.bin --local-dir ~/.cache/mi-ao/models
+
+# 方式一：命令行启动时指定
+./scripts/start.sh --model ~/.cache/mi-ao/models/ggml-large-v3-turbo-q5_0.bin
+
+# 方式二：直接替换默认路径的模型文件（图形界面启动也生效）
+cp ~/.cache/mi-ao/models/ggml-large-v3-turbo-q5_0.bin ~/.cache/mi-ao/ggml-base.bin
+```
+
+这两个模型都在发行白名单（`Resources/WhisperModel.allowlist.sha256`）的 SHA-256 校验清单内，替换后可直接通过完整性校验，也不会被“修复安装”误覆盖。白名单之外的模型文件会被拒绝运行。
+
 已安装 App 内置日常启动、安全停止、按键门禁、映射恢复和语音引擎修复组件。首次安装完成后，双击 `米遥.app` 的日常使用不依赖仓库继续保持原路径；但更新、重装和开发者诊断仍需要项目源码。
 
 V2 会在安装更新前拒绝运行中 App，先校验分期 App 签名再原子替换，中途失败自动回滚。Whisper 模型下载到临时文件，只在固定 SHA-256 校验通过后替换。

@@ -19,6 +19,7 @@ mkdir -p \
 cp "$BUILD_BIN" "$CONTENTS/MacOS/$EXECUTABLE_NAME"
 cp "$ROOT/Resources/Info.plist" "$CONTENTS/Info.plist"
 cp "$ROOT/Resources/WhisperModel.sha256" "$CONTENTS/Resources/WhisperModel.sha256"
+cp "$ROOT/Resources/WhisperModel.allowlist.sha256" "$CONTENTS/Resources/WhisperModel.allowlist.sha256"
 ditto "$ROOT/Resources/HardwareProfiles" "$CONTENTS/Resources/HardwareProfiles"
 ditto "$ROOT/Resources/Brand" "$CONTENTS/Resources/Brand"
 cp "$ROOT/docs/assets/mi-ao-button-map.png" "$CONTENTS/Resources/Brand/mi-ao-button-map.png"
@@ -26,6 +27,7 @@ cp "$ROOT/docs/assets/mi-ao-button-map.png" "$CONTENTS/Resources/Brand/mi-ao-but
 
 cp "$ROOT/Resources/Info.plist" "$RUNTIME_ROOT/Resources/Info.plist"
 cp "$ROOT/Resources/WhisperModel.sha256" "$RUNTIME_ROOT/Resources/WhisperModel.sha256"
+cp "$ROOT/Resources/WhisperModel.allowlist.sha256" "$RUNTIME_ROOT/Resources/WhisperModel.allowlist.sha256"
 ditto "$ROOT/Resources/HardwareProfiles" "$RUNTIME_ROOT/Resources/HardwareProfiles"
 cp "$ROOT/VERSION" "$RUNTIME_ROOT/VERSION"
 for script in \

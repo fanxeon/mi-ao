@@ -314,6 +314,8 @@ struct SetupEnvironmentInspector {
             modelDetail = "语音模型不完整（\(size)）"
         case .hashMismatch:
             modelDetail = "语音模型完整性校验失败"
+        case .unknownModel(let fileName):
+            modelDetail = "语音模型 \(fileName) 不在发行契约内"
         case .contractMissing:
             modelDetail = "当前安装缺少语音模型校验契约"
         case .unreadable:

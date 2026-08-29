@@ -28,6 +28,10 @@ struct WhisperTranscriber {
             throw BridgeError.transcription(
                 "Whisper 模型完整性校验失败：\(configuration.modelPath)\n已拒绝启动，请执行“修复安装”"
             )
+        case .unknownModel(let fileName):
+            throw BridgeError.transcription(
+                "Whisper 模型 \(fileName) 不在发行契约内\n请使用契约列出的模型文件，或执行“修复安装”"
+            )
         case .contractMissing:
             throw BridgeError.transcription(
                 "当前米遥安装缺少语音模型校验契约，已拒绝启动；请重新安装米遥"

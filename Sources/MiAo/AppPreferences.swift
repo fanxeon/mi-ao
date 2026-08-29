@@ -28,6 +28,7 @@ struct AppPreferences: Codable, Equatable {
     var voiceConnectionMode: VoiceConnectionMode = .alwaysReady
     var selectedPresetID = "pointer"
     var preferredPeripheralIdentifier: UUID?
+    var residentWhisperEnabled = true
 
     static let defaults = AppPreferences()
 
@@ -39,6 +40,7 @@ struct AppPreferences: Codable, Equatable {
         case voiceConnectionMode
         case selectedPresetID
         case preferredPeripheralIdentifier
+        case residentWhisperEnabled
     }
 
     init(
@@ -48,7 +50,8 @@ struct AppPreferences: Codable, Equatable {
         buttonControlEnabled: Bool = true,
         voiceConnectionMode: VoiceConnectionMode = .alwaysReady,
         selectedPresetID: String = "pointer",
-        preferredPeripheralIdentifier: UUID? = nil
+        preferredPeripheralIdentifier: UUID? = nil,
+        residentWhisperEnabled: Bool = true
     ) {
         self.schemaVersion = schemaVersion
         self.hasCompletedSetup = hasCompletedSetup
@@ -57,6 +60,7 @@ struct AppPreferences: Codable, Equatable {
         self.voiceConnectionMode = voiceConnectionMode
         self.selectedPresetID = selectedPresetID
         self.preferredPeripheralIdentifier = preferredPeripheralIdentifier
+        self.residentWhisperEnabled = residentWhisperEnabled
     }
 
     init(from decoder: Decoder) throws {
@@ -75,6 +79,8 @@ struct AppPreferences: Codable, Equatable {
             UUID.self,
             forKey: .preferredPeripheralIdentifier
         )
+        residentWhisperEnabled =
+            try container.decodeIfPresent(Bool.self, forKey: .residentWhisperEnabled) ?? true
     }
 
     func encode(to encoder: Encoder) throws {
@@ -85,6 +91,7 @@ struct AppPreferences: Codable, Equatable {
         try container.encode(buttonControlEnabled, forKey: .buttonControlEnabled)
         try container.encode(voiceConnectionMode, forKey: .voiceConnectionMode)
         try container.encode(selectedPresetID, forKey: .selectedPresetID)
+        try container.encode(residentWhisperEnabled, forKey: .residentWhisperEnabled)
         try container.encodeIfPresent(
             preferredPeripheralIdentifier,
             forKey: .preferredPeripheralIdentifier
@@ -110,6 +117,9 @@ struct AppPreferences: Codable, Equatable {
         }
         if !buttonControlEnabled {
             arguments.append("--no-buttons")
+        }
+        if !residentWhisperEnabled {
+            arguments.append("--no-resident-whisper")
         }
         arguments.append(contentsOf: ["--voice-connection-mode", voiceConnectionMode.rawValue])
         arguments.append(contentsOf: ["--preset", selectedPresetID])

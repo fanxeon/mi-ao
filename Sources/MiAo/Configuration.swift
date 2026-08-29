@@ -31,6 +31,7 @@ struct Configuration {
     var silenceTimeout: TimeInterval = 1.5
     var silenceThreshold: Double = 35
     var gainDB: Double = 20
+    var residentWhisper = true
     var submitToCodex = true
     var forceSubmit = false
     var debug = false
@@ -106,6 +107,10 @@ struct Configuration {
                 config.gainDB = try parseDouble(try requireValue(for: flag), flag: flag)
             case "--no-submit":
                 config.submitToCodex = false
+            case "--resident-whisper":
+                config.residentWhisper = true
+            case "--no-resident-whisper":
+                config.residentWhisper = false
             case "--force-submit":
                 config.forceSubmit = true
             case "--debug":
@@ -223,6 +228,8 @@ struct Configuration {
           --gain-db <分贝>           写入 WAV 前增益，默认 20
           --output-dir <目录>        WAV 和 transcript 保存目录
           --no-submit                只转写，不发送给 Codex
+          --resident-whisper         常驻 whisper-server（默认开启，模型常驻内存）
+          --no-resident-whisper      关闭常驻，每次转写调起 whisper-cli
           --force-submit             无法验证焦点控件时仍向 Codex 粘贴并回车
           --debug                    打印原始 GATT 数据和运行时 HID 按键映射
           --preset <标识>            按键映射套装，默认 pointer

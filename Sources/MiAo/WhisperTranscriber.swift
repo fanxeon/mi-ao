@@ -8,6 +8,14 @@ struct WhisperTranscriber {
     let modelURL: URL
     let language: String
     let prompt: String?
+    let threads = max(1, min(8, ProcessInfo.processInfo.processorCount))
+    /// Resident whisper-server; when set and reachable, transcription goes
+    /// over HTTP and skips the per-utterance model load. Falls back to the
+    /// whisper-cli subprocess path automatically.
+    var server: WhisperServerController?
+    /// Called when the server path fails and transcription falls back to CLI,
+    /// so the degradation is visible in the runtime log instead of silent.
+    var onServerFallback: (@Sendable (String) -> Void)?
 
     init(
         configuration: Configuration,
@@ -66,12 +74,24 @@ struct WhisperTranscriber {
         let outputTextURL = URL(fileURLWithPath: outputBase.path + ".txt")
         try? FileManager.default.removeItem(at: outputTextURL)
 
+        if let server {
+            do {
+                if server.waitUntilReady(timeout: 20) {
+                    return try server.transcribe(wavURL: wavURL, language: language, prompt: prompt)
+                }
+                onServerFallback?("常驻转写服务未就绪（模型仍在加载或已熔断），本次改用 whisper-cli")
+            } catch {
+                onServerFallback?("常驻转写服务失败：\(error.localizedDescription)；本次改用 whisper-cli")
+            }
+        }
+
         let process = Process()
         process.executableURL = executableURL
         var arguments = [
             "-m", modelURL.path,
             "-f", wavURL.path,
             "-l", language,
+            "-t", "\(threads)",
             "-otxt",
             "-of", outputBase.path,
             "-np",

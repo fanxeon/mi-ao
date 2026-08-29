@@ -24,6 +24,10 @@ final class BLEVoiceBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     private var samples: [Int16] = []
     private var lastSequence: UInt16?
     private var detectedSpeech = false
+    private var whisperServer: WhisperServerController?
+    private var receivedSyncSinceStart = false
+    private var autoRecoveryAttempted = false
+    private var suppressNextStopFinalize = false
     private var lastSpeechAt = Date()
     private var silenceTimer: Timer?
     private var keepAliveTimer: Timer?
@@ -80,10 +84,37 @@ final class BLEVoiceBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDele
 
         if configuration.mode == .run {
             publish(.starting)
-            let transcriber = try WhisperTranscriber(configuration: configuration)
+            var transcriber = try WhisperTranscriber(configuration: configuration)
+            transcriber.onServerFallback = { [weak self] message in self?.log(message) }
+            let serverPath = transcriber.executableURL
+                .deletingLastPathComponent()
+                .appendingPathComponent("whisper-server")
+                .path
+            if configuration.residentWhisper {
+                if FileManager.default.isExecutableFile(atPath: serverPath) {
+                    let server = WhisperServerController(
+                        executablePath: serverPath,
+                        modelPath: transcriber.modelURL.path,
+                        logFileURL: URL(fileURLWithPath: configuration.outputDirectory)
+                            .deletingLastPathComponent()
+                            .appendingPathComponent("logs/whisper-server.log"),
+                        log: { [weak self] message in self?.log(message) }
+                    )
+                    do {
+                        try server.start()
+                        whisperServer = server
+                        transcriber.server = server
+                    } catch {
+                        log("常驻转写服务启动失败，回退到每次调起 whisper-cli：\(error.localizedDescription)")
+                    }
+                } else {
+                    log("未找到 whisper-server（应与 whisper-cli 同目录），已回退逐次调起模式；可执行 brew upgrade whisper-cpp 后重装米遥")
+                }
+            }
+            let readyTranscriber = transcriber
             speechJobs = SpeechJobQueue(
                 transcribe: { wavURL in
-                    try transcriber.transcribe(wavURL: wavURL)
+                    try readyTranscriber.transcribe(wavURL: wavURL)
                 },
                 submit: { text, force, completion in
                     CodexSubmitter().submit(text, force: force, completion: completion)
@@ -748,6 +779,10 @@ final class BLEVoiceBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         case .audioStart(_, let codec, let newStreamID):
             streamID = newStreamID
             state = .streaming
+            receivedSyncSinceStart = false
+            // autoRecoveryAttempted intentionally NOT reset here: the recovery
+            // itself triggers a new audioStart, and resetting here would allow
+            // a close/open command storm when sync packets keep getting lost.
             samples.removeAll(keepingCapacity: true)
             lastSequence = nil
             detectedSpeech = false
@@ -757,8 +792,16 @@ final class BLEVoiceBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDele
             startTimers()
         case .audioStop(let reason):
             log("AUDIO_STOP reason=0x\(String(format: "%02x", reason))")
-            finalizeRecording(reason: "remote-release")
+            if suppressNextStopFinalize {
+                // This STOP belongs to the stream we just closed for
+                // auto-recovery; the new stream will follow shortly.
+                suppressNextStopFinalize = false
+                log("已忽略恢复重启前的 AUDIO_STOP，等待新的音频流")
+            } else {
+                finalizeRecording(reason: "remote-release")
+            }
         case .audioSync(let codec, let sequence, let predictor, let stepIndex):
+            receivedSyncSinceStart = true
             protocolHandler.applyAudioSync(codec: codec, sequence: sequence, predictor: predictor, stepIndex: stepIndex)
         case .micOpenError(let code):
             state = .ready
@@ -773,6 +816,8 @@ final class BLEVoiceBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDele
             let command = try protocolHandler.micOpenCommand()
             write(command)
             state = .opening
+            // User-initiated press: a fresh stream may attempt one recovery.
+            autoRecoveryAttempted = false
             samples.removeAll(keepingCapacity: true)
             lastSequence = nil
             detectedSpeech = false
@@ -780,6 +825,16 @@ final class BLEVoiceBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDele
             log("TX MIC_OPEN \(hex(command))")
             publish(.recording)
         } catch { fatal(error.localizedDescription) }
+    }
+
+    /// Local copy of the clipping metric so this feature stays independent of
+    /// the transcription-side clipping guard.
+    private static func clippedFraction(_ samples: [Int16], threshold: Int = 32_000) -> Double {
+        guard !samples.isEmpty else { return 0 }
+        let clipped = samples.reduce(0) { count, sample in
+            count + (abs(Int(sample)) >= threshold ? 1 : 0)
+        }
+        return Double(clipped) / Double(samples.count)
     }
 
     private func handleAudio(_ data: Data) {
@@ -798,6 +853,33 @@ final class BLEVoiceBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         }
         lastSequence = frame.sequence
         samples.append(contentsOf: frame.samples)
+
+        // Auto-recovery: if a v1.0 stream starts without a fresh audioSync
+        // (common after the BLE link was idle) and the first ~0.5s decodes to
+        // mostly clipped garbage, restart the audio stream once per press so
+        // the user does not have to release and press the voice button again.
+        if !receivedSyncSinceStart, !autoRecoveryAttempted,
+            protocolHandler.capabilities?.version == .v10,
+            let rate = protocolHandler.codec?.sampleRate,
+            samples.count >= rate / 2
+        {
+            autoRecoveryAttempted = true
+            let clipped = Self.clippedFraction(samples)
+            if clipped > 0.5 {
+                log("检测到音频流未同步（开头削波 \(Int((clipped * 100).rounded()))%），自动重启音频流")
+                samples.removeAll(keepingCapacity: true)
+                lastSequence = nil
+                detectedSpeech = false
+                lastSpeechAt = Date()
+                suppressNextStopFinalize = true
+                if let close = try? protocolHandler.micCloseCommand(streamID: streamID) {
+                    write(close)
+                }
+                if let open = try? protocolHandler.micOpenCommand() {
+                    write(open)
+                }
+            }
+        }
 
         let rms = AudioPipeline.rootMeanSquare(frame.samples)
         if rms >= configuration.silenceThreshold {
@@ -1142,6 +1224,8 @@ final class BLEVoiceBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         stopCapabilityNegotiation()
         if let peripheral { central?.cancelPeripheralConnection(peripheral) }
         stopTimers()
+        whisperServer?.stop()
+        whisperServer = nil
         isFinished = true
         CFRunLoopStop(CFRunLoopGetMain())
     }

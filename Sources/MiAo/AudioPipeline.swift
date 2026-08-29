@@ -40,6 +40,17 @@ enum AudioPipeline {
         return output
     }
 
+    /// Fraction of samples pinned at (near) full scale. A badly synced
+    /// ADPCM/BLE stream decodes to sustained full-scale clipping, while real
+    /// speech — even loud speech — only clips occasionally.
+    static func clippedSampleFraction(_ samples: [Int16], threshold: Int = 32_000) -> Double {
+        guard !samples.isEmpty else { return 0 }
+        let clipped = samples.reduce(0) { count, sample in
+            count + (abs(Int(sample)) >= threshold ? 1 : 0)
+        }
+        return Double(clipped) / Double(samples.count)
+    }
+
     static func writeWAV(samples: [Int16], sampleRate: Int, to url: URL) throws {
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(),

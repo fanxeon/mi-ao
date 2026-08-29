@@ -95,6 +95,17 @@ final class SpeechJobQueue: @unchecked Sendable {
     }
 
     private func process(_ request: SpeechJobRequest) throws -> SpeechJobOutput {
+        // Guard: a badly synced BLE/ADPCM stream decodes to full-scale clipped
+        // noise, which Whisper turns into hallucinated phrases. Reject such
+        // recordings instead of submitting garbage transcripts. Checked on the
+        // raw pre-gain samples so loud genuine speech (amplified by gainDB)
+        // can never trip this guard.
+        if AudioPipeline.clippedSampleFraction(request.samples) > 0.3 {
+            throw BridgeError.transcription(
+                "录音信号异常（蓝牙音频流未同步，波形满幅削波），本次未转写；请再按一次语音键重试"
+            )
+        }
+
         let prepared = AudioPipeline.prepareForWhisper(
             request.samples,
             sampleRate: request.sampleRate,

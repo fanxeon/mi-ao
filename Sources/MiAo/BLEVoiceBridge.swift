@@ -748,6 +748,7 @@ final class BLEVoiceBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         case .audioStart(_, let codec, let newStreamID):
             streamID = newStreamID
             state = .streaming
+            protocolHandler.beginAudioStream()
             samples.removeAll(keepingCapacity: true)
             lastSequence = nil
             detectedSpeech = false
@@ -759,6 +760,9 @@ final class BLEVoiceBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDele
             log("AUDIO_STOP reason=0x\(String(format: "%02x", reason))")
             finalizeRecording(reason: "remote-release")
         case .audioSync(let codec, let sequence, let predictor, let stepIndex):
+            if configuration.debug {
+                log("AUDIO_SYNC codec=\(codec) seq=\(sequence) predictor=\(predictor) stepIndex=\(stepIndex)")
+            }
             protocolHandler.applyAudioSync(codec: codec, sequence: sequence, predictor: predictor, stepIndex: stepIndex)
         case .micOpenError(let code):
             state = .ready

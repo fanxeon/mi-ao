@@ -45,5 +45,10 @@ SOURCE_SLUG="$EXECUTABLE_NAME"
 verify_model_integrity() {
   [[ -s "$MODEL_PATH" ]] || return 1
   [[ "$(stat -f%z "$MODEL_PATH" 2>/dev/null || echo 0)" -gt 1000000 ]] || return 1
-  [[ "$(/usr/bin/shasum -a 256 "$MODEL_PATH" | /usr/bin/awk '{print $1}')" == "$MODEL_SHA256" ]]
+  local actual
+  actual="$(/usr/bin/shasum -a 256 "$MODEL_PATH" | /usr/bin/awk '{print $1}')"
+  [[ "$actual" == "$MODEL_SHA256" ]] && return 0
+  # 可选模型白名单（如 ggml-large-v3-turbo-q5_0.bin）同样视为通过
+  local allowlist="$ROOT/Resources/WhisperModel.allowlist.sha256"
+  [[ -f "$allowlist" ]] && /usr/bin/grep -Fq "$actual" "$allowlist"
 }

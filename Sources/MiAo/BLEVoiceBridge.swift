@@ -41,6 +41,7 @@ final class BLEVoiceBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     private var voiceReconnectPolicy: VoiceReconnectPolicy
     private var voiceReconnectSleeping = false
     private var speechJobs: SpeechJobQueue?
+    private var streamingSession: TencentStreamSession?
     private var captureRecorder: CaptureRecorder?
     private var shutdownRequested = false
     private(set) var isFinished = false
@@ -560,7 +561,9 @@ final class BLEVoiceBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDele
                 break
             }
 
-            if configuration.mode == .capture {
+            // Normal mode needs the same read/notify initialization as capture.
+            // On the rechargeable 2 Pro, ATVV alone can remain unresponsive.
+            if configuration.mode == .capture || configuration.mode == .run {
                 if characteristic.properties.contains(.notify) || characteristic.properties.contains(.indicate) {
                     peripheral.setNotifyValue(true, for: characteristic)
                 }
@@ -612,7 +615,7 @@ final class BLEVoiceBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         _ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?
     ) {
         if let error {
-            if configuration.mode == .capture {
+            if configuration.mode == .capture || !isATVVStreamCharacteristic(characteristic) {
                 log("订阅通知失败 \(characteristic.uuid)：\(error.localizedDescription)")
                 captureRecorder?.recordEvent(
                     type: "notification_state",
@@ -633,6 +636,11 @@ final class BLEVoiceBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDele
             characteristicUUID: characteristic.uuid.uuidString
         )
         negotiateIfReady()
+    }
+
+    private func isATVVStreamCharacteristic(_ characteristic: CBCharacteristic) -> Bool {
+        let uuid = characteristic.uuid.uuidString.uppercased()
+        return uuid == ATVVProtocol.rxUUID || uuid == ATVVProtocol.controlUUID
     }
 
     private func negotiateIfReady() {
@@ -691,7 +699,7 @@ final class BLEVoiceBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDele
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         if let error {
-            if configuration.mode == .capture {
+            if configuration.mode == .capture || !isATVVStreamCharacteristic(characteristic) {
                 log("读取特征值失败 \(characteristic.uuid)：\(error.localizedDescription)")
                 captureRecorder?.recordEvent(
                     type: "value_error",
@@ -746,8 +754,11 @@ final class BLEVoiceBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDele
                 log("能力协商尚未完成，忽略本次语音请求")
             }
         case .audioStart(_, let codec, let newStreamID):
+            streamingSession?.cancel()
+            streamingSession = nil
             streamID = newStreamID
             state = .streaming
+            protocolHandler.beginAudioStream()
             samples.removeAll(keepingCapacity: true)
             lastSequence = nil
             detectedSpeech = false
@@ -759,6 +770,9 @@ final class BLEVoiceBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDele
             log("AUDIO_STOP reason=0x\(String(format: "%02x", reason))")
             finalizeRecording(reason: "remote-release")
         case .audioSync(let codec, let sequence, let predictor, let stepIndex):
+            if configuration.debug {
+                log("AUDIO_SYNC codec=\(codec) seq=\(sequence) predictor=\(predictor) stepIndex=\(stepIndex)")
+            }
             protocolHandler.applyAudioSync(codec: codec, sequence: sequence, predictor: predictor, stepIndex: stepIndex)
         case .micOpenError(let code):
             state = .ready
@@ -797,6 +811,10 @@ final class BLEVoiceBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDele
             }
         }
         lastSequence = frame.sequence
+        if configuration.mode == .run, TencentStreamSession.enabled {
+            if streamingSession == nil { streamingSession = TencentStreamSession() }
+            streamingSession?.append(frame.samples, sampleRate: protocolHandler.codec?.sampleRate ?? 8_000, gainDB: configuration.gainDB)
+        }
         samples.append(contentsOf: frame.samples)
 
         let rms = AudioPipeline.rootMeanSquare(frame.samples)
@@ -836,9 +854,19 @@ final class BLEVoiceBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         guard state == .streaming || state == .opening else { return }
         stopTimers()
         let captured = samples
+        let stream = streamingSession
+        streamingSession = nil
         samples.removeAll(keepingCapacity: true)
 
+        if stream != nil, reason != "remote-release" && reason != "second-press" {
+            stream?.cancel("录音非松手结束，未发送")
+            state = .ready
+            log("流式录音取消：\(reason)，未发送")
+            return
+        }
+
         guard captured.count >= (protocolHandler.codec?.sampleRate ?? 8_000) / 4 else {
+            stream?.cancel("录音过短")
             log("录音过短，取消：\(captured.count) samples")
             captureRecorder?.recordEvent(
                 type: "audio_discarded",
@@ -875,11 +903,14 @@ final class BLEVoiceBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDele
 
         state = .ready
         guard let speechJobs else {
+            stream?.cancel()
             log("本次处理失败：转写队列未初始化")
             publish(.error("转写队列未初始化"))
             return
         }
-        let request = SpeechJobRequest(
+        stream?.finish()
+        let releasedAt = Date()
+        var request = SpeechJobRequest(
             samples: captured,
             sampleRate: rate,
             gainDB: configuration.gainDB,
@@ -888,10 +919,15 @@ final class BLEVoiceBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDele
             submitToCodex: configuration.submitToCodex,
             forceSubmit: configuration.forceSubmit
         )
+        request.streamingSession = stream
+        let usedStreaming = stream != nil
         let accepted = speechJobs.enqueue(request) { [weak self] result in
             guard let self else { return }
             switch result {
             case .success(let output):
+                if usedStreaming {
+                    self.log("腾讯流式：松手至处理完成 \(String(format: "%.2f", Date().timeIntervalSince(releasedAt))) 秒（含保存与提交）")
+                }
                 self.log("转写：\(output.transcript)")
                 self.log("录音保存：\(output.wavURL.path)")
                 if output.submitted {
@@ -917,6 +953,7 @@ final class BLEVoiceBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDele
             }
         }
         guard accepted else {
+            stream?.cancel("转写队列已满")
             log("转写队列已满（最多一条处理中、一条等待中），本次录音未提交")
             publish(.error("转写队列已满，本次录音未提交"))
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in

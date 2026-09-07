@@ -9,6 +9,7 @@ struct SpeechJobRequest: Sendable {
     let reason: String
     let submitToCodex: Bool
     let forceSubmit: Bool
+    var streamingSession: TencentStreamSession? = nil
 }
 
 struct SpeechJobOutput: Sendable {
@@ -95,18 +96,26 @@ final class SpeechJobQueue: @unchecked Sendable {
     }
 
     private func process(_ request: SpeechJobRequest) throws -> SpeechJobOutput {
+        defer { request.streamingSession?.cancel("本次转写处理结束") }
+        // Reject corrupt raw audio before gain or any local/cloud recognition.
+        if AudioPipeline.clippedSampleFraction(request.samples) > 0.3 {
+            throw BridgeError.transcription("录音信号严重削波，本次未转写；请松开后重新按语音键录音")
+        }
         let prepared = AudioPipeline.prepareForWhisper(
             request.samples,
             sampleRate: request.sampleRate,
             gainDB: request.gainDB
         )
+        if AudioPipeline.clippedSampleFraction(prepared) > 0.9 {
+            throw BridgeError.transcription("录音增益后严重削波，本次未转写；需检查音频同步或增益")
+        }
         let identifier = "\(Self.timestamp())-\(UUID().uuidString.prefix(8).lowercased())"
         let wavURL = URL(fileURLWithPath: request.outputDirectory)
             .appendingPathComponent("voice-\(identifier).wav")
         try AudioPipeline.writeWAV(samples: prepared, sampleRate: 16_000, to: wavURL)
         try Self.restrictPermissions(of: wavURL)
 
-        let transcript = try transcribe(wavURL)
+        let transcript = try request.streamingSession?.finalText() ?? transcribe(wavURL)
         let transcriptURL = wavURL.deletingPathExtension().appendingPathExtension("txt")
         try transcript.write(to: transcriptURL, atomically: true, encoding: .utf8)
         try Self.restrictPermissions(of: transcriptURL)

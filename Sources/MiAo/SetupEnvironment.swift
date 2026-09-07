@@ -512,6 +512,7 @@ struct SetupEnvironmentInspector {
         let candidates = [
             explicit,
             "/opt/homebrew/bin/whisper-cli",
+            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/mi-ao/whisper/bin/whisper-cli").path,
             "/usr/local/bin/whisper-cli",
         ].compactMap { $0 }
         return candidates.first { fileManager.isExecutableFile(atPath: $0) }

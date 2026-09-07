@@ -171,6 +171,12 @@ final class ATVVProtocol {
         decoder.reset(predictor: predictor, stepIndex: stepIndex)
     }
 
+    // Reset continuity between recordings (upstream PR #3).
+    func beginAudioStream() {
+        v10Sequence = 0
+        decoder.reset(predictor: 0, stepIndex: 0)
+    }
+
     func decodeAudio(_ data: Data) -> (sequence: UInt16, samples: [Int16])? {
         guard let capabilities, codec != nil else { return nil }
         let bytes = [UInt8](data)

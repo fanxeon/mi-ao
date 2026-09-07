@@ -40,6 +40,11 @@ enum AudioPipeline {
         return output
     }
 
+    static func clippedSampleFraction(_ samples: [Int16], threshold: Int = 32_000) -> Double {
+        guard !samples.isEmpty else { return 0 }
+        return Double(samples.filter { abs(Int($0)) >= threshold }.count) / Double(samples.count)
+    }
+
     static func writeWAV(samples: [Int16], sampleRate: Int, to url: URL) throws {
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(),

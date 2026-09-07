@@ -52,6 +52,7 @@ struct WhisperTranscriber {
         }
 
         let candidates = [
+            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/mi-ao/whisper/bin/whisper-cli").path,
             "/opt/homebrew/bin/whisper-cli",
             "/usr/local/bin/whisper-cli",
         ]

@@ -15,8 +15,8 @@ enum CodexTaskDirection: Equatable {
 
     var menuItemTitles: [String] {
         switch self {
-        case .previous: return ["Previous Task", "上一个任务", "上一个会话"]
-        case .next: return ["Next Task", "下一个任务", "下一个会话"]
+        case .previous: return ["Previous Task", "Previous Chat", "上一个任务", "上一个会话", "上一个聊天"]
+        case .next: return ["Next Task", "Next Chat", "下一个任务", "下一个会话", "下一个聊天"]
         }
     }
 }
@@ -35,11 +35,12 @@ struct CodexSubmitter {
     func submit(
         _ text: String,
         force: Bool,
+        focusRetriesRemaining: Int = 3,
         completion: @escaping @Sendable (Result<Void, Error>) -> Void
     ) {
         guard Thread.isMainThread else {
             DispatchQueue.main.async {
-                submit(text, force: force, completion: completion)
+                submit(text, force: force, focusRetriesRemaining: focusRetriesRemaining, completion: completion)
             }
             return
         }
@@ -72,12 +73,17 @@ struct CodexSubmitter {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
             if !force {
                 let applicationElement = AXUIElementCreateApplication(app.processIdentifier)
-                guard focusCodexEditorWithAccessibility(in: applicationElement) else {
+                if let focusFailure = focusCodexEditorWithAccessibility(in: applicationElement) {
+                    if focusRetriesRemaining > 0 {
+                        // No paste/Return has happened. Retry only focus; never resend pasted text.
+                        submit(text, force: force, focusRetriesRemaining: focusRetriesRemaining - 1, completion: completion)
+                        return
+                    }
                     copyOnly(text)
                     completion(
                         .failure(
                             BridgeError.submission(
-                                "无法安全聚焦唯一的 Codex 输入框；请使用 ./scripts/codex-accessibility.sh enable --restart 启动 Codex；transcript 已复制到剪贴板"
+                                "输入框诊断：\(focusFailure)；已复制文字，未发送"
                             )
                         )
                     )
@@ -167,21 +173,28 @@ struct CodexSubmitter {
         return AXUIElementPerformAction(menuItem, kAXPressAction as CFString) == .success
     }
 
-    private func focusCodexEditorWithAccessibility(in applicationElement: AXUIElement) -> Bool {
+    // Return only a failure category; do not log window content or accessibility trees.
+    private func focusCodexEditorWithAccessibility(in applicationElement: AXUIElement) -> String? {
         let searchRoot = elementAttribute(applicationElement, kAXFocusedWindowAttribute) ?? applicationElement
         let candidates = findTextInputs(in: searchRoot)
-        guard candidates.count == 1 else { return false }
+        guard let index = EditorCandidatePolicy.select(placeholders: candidates.map {
+            stringAttribute($0, kAXPlaceholderValueAttribute)
+        }) else { return candidates.isEmpty ? "未发现可用输入控件" : "存在多个候选，无法唯一确定聊天框" }
+        let target = candidates[index]
+        if let focused = elementAttribute(applicationElement, kAXFocusedUIElementAttribute), CFEqual(focused, target) {
+            return nil
+        }
         let result = AXUIElementSetAttributeValue(
-            candidates[0],
+            target,
             kAXFocusedAttribute as CFString,
             kCFBooleanTrue
         )
-        guard result == .success else { return false }
+        guard result == .success else { return "目标已确定，但系统拒绝设置焦点（AX=\(result.rawValue)）" }
 
         guard let focused = elementAttribute(applicationElement, kAXFocusedUIElementAttribute) else {
-            return false
+            return "已请求聚焦，但无法读取焦点确认"
         }
-        return CFEqual(focused, candidates[0])
+        return CFEqual(focused, target) ? nil : "已请求聚焦，但焦点复核不是选定控件"
     }
 
     private func findTextInputs(in root: AXUIElement) -> [AXUIElement] {
@@ -193,7 +206,9 @@ struct CodexSubmitter {
             let current = queue[cursor]
             cursor += 1
 
-            if isAcceptedTextInput(current.element), isEnabled(current.element) {
+            if isAcceptedTextInput(current.element), isEnabled(current.element),
+                isVisibleCandidate(current.element, within: root),
+                !matches.contains(where: { CFEqual($0, current.element) }) {
                 matches.append(current.element)
             }
             guard current.depth < 50 else { continue }
@@ -202,6 +217,37 @@ struct CodexSubmitter {
             }
         }
         return matches
+    }
+
+    private func isVisibleCandidate(_ element: AXUIElement, within root: AXUIElement) -> Bool {
+        var ancestor: AXUIElement? = element
+        for _ in 0..<64 {
+            guard let node = ancestor else { break }
+            if booleanAttribute(node, "AXHidden") == true { return false }
+            if CFEqual(node, root) { break }
+            ancestor = elementAttribute(node, kAXParentAttribute)
+        }
+        guard let candidateRect = frame(of: element) else { return true }
+        guard !candidateRect.isEmpty else { return false }
+        if let windowRect = frame(of: root), !windowRect.isEmpty {
+            return candidateRect.intersects(windowRect)
+        }
+        return true
+    }
+
+    private func frame(of element: AXUIElement) -> CGRect? {
+        var positionValue: CFTypeRef?
+        var sizeValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &positionValue) == .success,
+              AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeValue) == .success,
+              let positionValue, let sizeValue,
+              CFGetTypeID(positionValue) == AXValueGetTypeID(), CFGetTypeID(sizeValue) == AXValueGetTypeID()
+        else { return nil }
+        var point = CGPoint.zero
+        var size = CGSize.zero
+        guard AXValueGetValue(positionValue as! AXValue, .cgPoint, &point),
+              AXValueGetValue(sizeValue as! AXValue, .cgSize, &size) else { return nil }
+        return CGRect(origin: point, size: size)
     }
 
     private func findMenuItem(in root: AXUIElement, titles: [String]) -> AXUIElement? {
